@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::events::{
-    JobCancelledPayload, JobCreatedPayload, JobDonePayload, JobFailedPayload, JobStepPayload,
-    JOB_CANCELLED, JOB_CREATED, JOB_DONE, JOB_FAILED, JOB_STEP,
+    JobCancelledPayload, JobCreatedPayload, JobDonePayload, JobFailedPayload, JobStatePayload,
+    JobStepPayload, JOB_CANCELLED, JOB_CREATED, JOB_DONE, JOB_FAILED, JOB_STATE, JOB_STEP,
 };
 use crate::paths::expand_tilde;
 use crate::pipeline::{export, extract, source, transcribe};
@@ -42,7 +42,7 @@ pub async fn run_pipeline(app: AppHandle, input: PipelineInput) -> Result<String
         title: title.clone(),
         provider: provider.to_string(),
         duration_sec: None,
-        state: JobState::Running,
+        state: JobState::Queued,
         active_step: 0,
         progress: 0.0,
         started_at,
@@ -83,7 +83,47 @@ pub async fn run_pipeline(app: AppHandle, input: PipelineInput) -> Result<String
     let input_for_task = input;
 
     tokio::spawn(async move {
+        // Wait for a job slot — Semaphore caps how many pipelines run in
+        // parallel. Permit drops on scope exit, freeing the slot.
+        let permit = {
+            let limit = {
+                let state = app_clone.state::<AppState>();
+                state.job_limit.clone()
+            };
+            match limit.acquire_owned().await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = app_clone.emit(
+                        JOB_FAILED,
+                        JobFailedPayload {
+                            job_id: job_id_clone.clone(),
+                            step_id: "queue".into(),
+                            error: format!("job slot semaphore closed: {e}"),
+                        },
+                    );
+                    return;
+                }
+            }
+        };
+
+        // Promote Queued -> Running and notify the UI.
+        {
+            let state = app_clone.state::<AppState>();
+            let mut jobs = state.jobs.lock();
+            if let Some(h) = jobs.get_mut(&job_id_clone) {
+                h.lock().snapshot.state = JobState::Running;
+            }
+        }
+        let _ = app_clone.emit(
+            JOB_STATE,
+            JobStatePayload {
+                job_id: job_id_clone.clone(),
+                state: "running".into(),
+            },
+        );
+
         let outcome = run_steps(app_clone.clone(), &job_id_clone, input_for_task, cancel.clone()).await;
+        drop(permit);
         // Cleanup
         {
             let state = app_clone.state::<AppState>();

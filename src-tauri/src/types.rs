@@ -129,6 +129,12 @@ pub struct Prefs {
     pub language_hints: Vec<String>,
     pub keep_intermediate: bool,
     pub active_model_id: String,
+    #[serde(default = "default_max_concurrent_jobs")]
+    pub max_concurrent_jobs: u32,
+}
+
+fn default_max_concurrent_jobs() -> u32 {
+    3
 }
 
 impl Default for Prefs {
@@ -149,6 +155,7 @@ impl Default for Prefs {
             language_hints: vec!["zh".into(), "en".into()],
             keep_intermediate: false,
             active_model_id: "breeze-asr-q5k".into(),
+            max_concurrent_jobs: default_max_concurrent_jobs(),
         }
     }
 }

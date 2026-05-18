@@ -3,6 +3,7 @@ use serde::Serialize;
 use crate::types::{DepStatus, JobSnapshot, JobStats};
 
 pub const JOB_CREATED: &str = "job:created";
+pub const JOB_STATE: &str = "job:state";
 pub const JOB_STEP: &str = "job:step";
 pub const JOB_PROGRESS: &str = "job:progress";
 pub const JOB_LOG: &str = "job:log";
@@ -24,6 +25,12 @@ pub const DEPS_CHANGED: &str = "deps:changed";
 pub struct JobCreatedPayload {
     pub job_id: String,
     pub snapshot: JobSnapshot,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct JobStatePayload {
+    pub job_id: String,
+    pub state: String, // queued | running | done | failed | cancelled
 }
 
 #[derive(Debug, Serialize, Clone)]

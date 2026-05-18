@@ -23,6 +23,7 @@ export interface Prefs {
   language_hints: string[];
   keep_intermediate: boolean;
   active_model_id: string;
+  max_concurrent_jobs: number;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -41,6 +42,7 @@ export const DEFAULT_PREFS: Prefs = {
   language_hints: ["zh", "en"],
   keep_intermediate: false,
   active_model_id: "breeze-asr-q5k",
+  max_concurrent_jobs: 3,
 };
 
 export interface DepStatus {

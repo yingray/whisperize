@@ -375,6 +375,27 @@ export function PrefsView({
                 onChange={(v) => onChange({ keep_intermediate: v })}
               />
             }
+          />
+          <PrefRow
+            label="Max concurrent jobs"
+            value={
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={prefs.max_concurrent_jobs}
+                onChange={(e) =>
+                  onChange({
+                    max_concurrent_jobs: Math.max(
+                      1,
+                      Math.min(10, Number(e.target.value) || 1),
+                    ),
+                  })
+                }
+                style={numericInputStyle}
+              />
+            }
+            hint="Pipelines running in parallel. Increasing takes effect immediately; lowering applies on next launch."
             last
           />
         </Card>

@@ -14,6 +14,7 @@ pub async fn set_prefs(state: State<'_, AppState>, prefs: Prefs) -> AppResult<()
     {
         *state.prefs.write() = prefs.clone();
     }
+    state.grow_job_limit(prefs.max_concurrent_jobs.max(1) as usize);
     crate::prefs_store::save(&state.paths.prefs_file, &prefs)?;
     Ok(())
 }

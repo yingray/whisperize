@@ -27,6 +27,8 @@ interface AppStore {
   setFormat: (fmt: SubFormat) => void;
   setJobs: (jobs: JobSnapshot[]) => void;
   upsertJob: (job: JobSnapshot) => void;
+  patchJob: (id: string, patch: Partial<JobSnapshot>) => void;
+  removeJob: (id: string) => void;
   setHistory: (items: HistoryItem[]) => void;
   setModels: (models: ModelInfo[]) => void;
   setDeps: (deps: DepStatus[]) => void;
@@ -56,6 +58,15 @@ export const useApp = create<AppStore>((set) => ({
       next[idx] = job;
       return { jobs: next };
     }),
+  patchJob: (id, patch) =>
+    set((s) => {
+      const idx = s.jobs.findIndex((j) => j.id === id);
+      if (idx < 0) return {};
+      const next = s.jobs.slice();
+      next[idx] = { ...next[idx], ...patch };
+      return { jobs: next };
+    }),
+  removeJob: (id) => set((s) => ({ jobs: s.jobs.filter((j) => j.id !== id) })),
   setHistory: (history) => set({ history }),
   setModels: (models) => set({ models }),
   setDeps: (deps) => set({ deps }),

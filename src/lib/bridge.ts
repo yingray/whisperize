@@ -76,8 +76,14 @@ export const cmd = {
   pasteFromClipboard: () => safeInvoke<string>("paste_from_clipboard"),
 };
 
+export type JobStatePayload = {
+  job_id: string;
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
+};
+
 export type JobEvent =
   | { type: "created"; payload: { job_id: string; snapshot: JobSnapshot } }
+  | { type: "state"; payload: JobStatePayload }
   | { type: "step"; payload: JobStepPayload }
   | { type: "progress"; payload: JobProgressPayload }
   | { type: "log"; payload: JobLogPayload }
@@ -96,6 +102,9 @@ export const on = {
       safeListen<{ job_id: string; snapshot: JobSnapshot }>(
         "job:created",
         (p) => handler({ type: "created", payload: p }),
+      ),
+      safeListen<JobStatePayload>("job:state", (p) =>
+        handler({ type: "state", payload: p }),
       ),
       safeListen<JobStepPayload>("job:step", (p) =>
         handler({ type: "step", payload: p }),

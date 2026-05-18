@@ -22,6 +22,7 @@ import { SetupWizard } from "./views/SetupWizard";
 import { ACCENTS, FONTS, useApp } from "./state/store";
 import type {
   HardwareInfo,
+  HistoryItem,
   JobSnapshot,
   JobSource,
   Prefs,
@@ -29,6 +30,30 @@ import type {
 } from "./state/types";
 import { DEPS } from "./components/DepRow";
 import type { DepUiState } from "./components/DepRow";
+
+// Build a HistoryItem from a still-in-flight (or just-finished) JobSnapshot
+// so the Done view can render before the DB row has been written.
+function synthHistoryFromJob(job: JobSnapshot, prefs: Prefs): HistoryItem {
+  return {
+    id: job.id,
+    job_id: job.id,
+    source_kind: job.source.kind,
+    source_value: job.source.kind === "url" ? job.source.url : job.source.path,
+    provider: job.provider,
+    title: job.title,
+    duration_sec: job.duration_sec,
+    model_id: prefs.active_model_id,
+    language: prefs.language_hints[0] ?? null,
+    output_dir: prefs.save_location,
+    output_files: job.output_files,
+    word_count: job.stats?.word_count ?? null,
+    segment_count: job.stats?.segment_count ?? null,
+    avg_confidence: job.stats?.avg_confidence ?? null,
+    started_at: job.started_at,
+    finished_at: job.finished_at ?? Date.now(),
+    run_time_sec: job.stats?.run_time_sec ?? null,
+  };
+}
 
 export default function App() {
   const prefs = useApp((s) => s.prefs);
@@ -44,9 +69,13 @@ export default function App() {
   const setModels = useApp((s) => s.setModels);
   const deps = useApp((s) => s.deps);
   const setDeps = useApp((s) => s.setDeps);
+  const jobs = useApp((s) => s.jobs);
+  const upsertJob = useApp((s) => s.upsertJob);
+  const patchJob = useApp((s) => s.patchJob);
+  const selectedJobId = useApp((s) => s.selectedJobId);
+  const selectJob = useApp((s) => s.selectJob);
 
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
-  const [job, setJob] = useState<JobSnapshot>(SAMPLE_JOB);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [terminalLines, setTerminalLines] = useState<TerminalLine[]>([
     { tone: "dim", text: "# Waiting for install command…" },
@@ -181,74 +210,62 @@ export default function App() {
     on.job((e) => {
       switch (e.type) {
         case "created":
-          setJob(e.payload.snapshot);
-          setScene("processing");
+          upsertJob(e.payload.snapshot);
+          // Switch to processing if we were idle.
+          if (useApp.getState().scene === "ready") setScene("processing");
+          break;
+        case "state":
+          patchJob(e.payload.job_id, { state: e.payload.state });
           break;
         case "step":
-          setJob((j) =>
-            j.id === e.payload.job_id
-              ? { ...j, active_step: e.payload.step_index, progress: 0 }
-              : j,
-          );
+          patchJob(e.payload.job_id, {
+            active_step: e.payload.step_index,
+            progress: 0,
+          });
           break;
         case "progress":
-          setJob((j) =>
-            j.id === e.payload.job_id
-              ? {
-                  ...j,
-                  active_step: e.payload.step_index,
-                  progress: e.payload.progress,
-                  last_log_line: e.payload.message,
-                  eta_sec: e.payload.eta_sec,
-                }
-              : j,
-          );
+          patchJob(e.payload.job_id, {
+            active_step: e.payload.step_index,
+            progress: e.payload.progress,
+            last_log_line: e.payload.message,
+            eta_sec: e.payload.eta_sec,
+          });
           break;
         case "log":
-          setJob((j) =>
-            j.id === e.payload.job_id
-              ? { ...j, last_log_line: e.payload.line }
-              : j,
-          );
+          patchJob(e.payload.job_id, { last_log_line: e.payload.line });
           break;
         case "done":
-          setJob((j) =>
-            j.id === e.payload.job_id
-              ? {
-                  ...j,
-                  state: "done",
-                  progress: 100,
-                  output_files: e.payload.output_files,
-                  stats: e.payload.stats,
-                }
-              : j,
-          );
-          setScene("done");
-          // refresh history
+          patchJob(e.payload.job_id, {
+            state: "done",
+            progress: 100,
+            output_files: e.payload.output_files,
+            stats: e.payload.stats,
+            finished_at: Date.now(),
+          });
+          // Refresh history, then jump to the done view for this job.
           cmd
             .listHistory()
             .then(setHistory)
             .catch(() => {});
+          selectJob(e.payload.job_id);
+          setPage("inbox");
+          setScene("done");
           break;
         case "failed":
-          setJob((j) =>
-            j.id === e.payload.job_id
-              ? { ...j, state: "failed", error: e.payload.error }
-              : j,
-          );
+          patchJob(e.payload.job_id, {
+            state: "failed",
+            error: e.payload.error,
+          });
           break;
         case "cancelled":
-          setJob((j) =>
-            j.id === e.payload.job_id ? { ...j, state: "cancelled" } : j,
-          );
-          setScene("ready");
+          patchJob(e.payload.job_id, { state: "cancelled" });
           break;
       }
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [setScene, setHistory]);
+  }, [setScene, setHistory, upsertJob, patchJob, selectJob, setPage]);
 
   // ── Install event listener ──
   useEffect(() => {
@@ -298,20 +315,26 @@ export default function App() {
   // ── Job start ──
   const startJob = async (source: JobSource) => {
     if (!isTauri) {
-      // mock animation
-      setScene("processing");
-      setJob({
+      // Mock: synthesize a job snapshot + push to store, animation effect
+      // below drives it through the pipeline.
+      const mockId = `mock-${Date.now()}`;
+      const provider: JobSnapshot["provider"] =
+        source.kind === "url" ? (source.provider ?? "other") : "file";
+      const title =
+        source.kind === "file"
+          ? (source.path.split("/").pop() ?? "Local file")
+          : "YouTube — Designing Calm Software";
+      upsertJob({
         ...SAMPLE_JOB,
+        id: mockId,
         source,
-        provider: source.kind === "url" ? (source.provider ?? "other") : "file",
-        title:
-          source.kind === "file"
-            ? (source.path.split("/").pop() ?? "Local file")
-            : "YouTube — Designing Calm Software",
+        provider,
+        title,
         active_step: 0,
         progress: 0,
         state: "running",
       });
+      setScene("processing");
       return;
     }
     try {
@@ -324,56 +347,60 @@ export default function App() {
         trim_trailing_silence: true,
         keep_intermediate: prefs.keep_intermediate,
       });
-      setScene("processing");
+      // Scene transition is driven by the JOB_CREATED event.
     } catch (e) {
       console.error("startJob failed:", e);
     }
   };
 
-  const cancelJob = async () => {
-    if (isTauri && job.id) {
+  const cancelJob = async (jobId: string) => {
+    if (isTauri && jobId) {
       try {
-        await cmd.cancelJob(job.id);
+        await cmd.cancelJob(jobId);
       } catch (e) {
         console.warn("cancelJob failed:", e);
       }
     }
-    setScene("ready");
+    patchJob(jobId, { state: "cancelled" });
   };
 
-  // ── Mock pipeline animation (when not in Tauri or no real job) ──
+  // ── Mock pipeline animation (when not in Tauri) ──
   useEffect(() => {
     if (isTauri) return;
     if (scene !== "processing") return;
     const id = setInterval(() => {
-      setJob((j) => {
-        const stepId = PIPELINE[j.active_step].id;
-        const stepLogs = PIPELINE_LOGS[stepId] ?? [];
-        const newProg =
-          j.progress + (j.active_step === 2 ? 1.6 : 3.2) + Math.random() * 2;
-        if (newProg >= 100) {
-          if (j.active_step >= PIPELINE.length - 1) {
-            return { ...j, progress: 100, state: "done" };
-          }
-          const nextStepId = PIPELINE[j.active_step + 1].id;
-          return {
-            ...j,
-            active_step: j.active_step + 1,
-            progress: 0,
-            last_log_line: (PIPELINE_LOGS[nextStepId] ?? [""])[0],
-          };
+      const running = useApp.getState().jobs.find((j) => j.state === "running");
+      if (!running) return;
+      const stepId = PIPELINE[running.active_step].id;
+      const stepLogs = PIPELINE_LOGS[stepId] ?? [];
+      const newProg =
+        running.progress +
+        (running.active_step === 2 ? 1.6 : 3.2) +
+        Math.random() * 2;
+      if (newProg >= 100) {
+        if (running.active_step >= PIPELINE.length - 1) {
+          patchJob(running.id, { progress: 100, state: "done" });
+          selectJob(running.id);
+          setScene("done");
+          return;
         }
-        const logIdx = Math.floor((newProg / 100) * stepLogs.length);
-        return {
-          ...j,
-          progress: newProg,
-          last_log_line:
-            stepLogs[Math.min(logIdx, Math.max(0, stepLogs.length - 1))] ?? "",
-        };
+        const nextStepId = PIPELINE[running.active_step + 1].id;
+        patchJob(running.id, {
+          active_step: running.active_step + 1,
+          progress: 0,
+          last_log_line: (PIPELINE_LOGS[nextStepId] ?? [""])[0],
+        });
+        return;
+      }
+      const logIdx = Math.floor((newProg / 100) * stepLogs.length);
+      patchJob(running.id, {
+        progress: newProg,
+        last_log_line:
+          stepLogs[Math.min(logIdx, Math.max(0, stepLogs.length - 1))] ?? "",
       });
     }, 220);
     return () => clearInterval(id);
-  }, [scene]);
+  }, [scene, patchJob, selectJob, setScene]);
 
   // ── Install all ──
   const onInstallAll = async () => {
@@ -435,9 +462,25 @@ export default function App() {
   };
 
   // ── Job preview text load ──
+  // Resolve "the done item to display" — prefer the selected history
+  // entry, otherwise latest history, otherwise the most recent job
+  // that just transitioned to done.
+  const doneItem = useMemo(() => {
+    if (selectedJobId) {
+      const fromHistory = history.find((h) => h.job_id === selectedJobId);
+      if (fromHistory) return fromHistory;
+      const fromJobs = jobs.find((j) => j.id === selectedJobId);
+      if (fromJobs) return synthHistoryFromJob(fromJobs, prefs);
+    }
+    if (history[0]) return history[0];
+    const lastDone = jobs.find((j) => j.state === "done");
+    if (lastDone) return synthHistoryFromJob(lastDone, prefs);
+    return null;
+  }, [selectedJobId, history, jobs, prefs]);
+
   useEffect(() => {
     if (scene !== "done") return;
-    if (!job.output_files.length) {
+    if (!doneItem || !doneItem.output_files.length) {
       setPreviewText(null);
       return;
     }
@@ -447,13 +490,13 @@ export default function App() {
     }
     const ext = format === "txt" ? ".txt" : format === "vtt" ? ".vtt" : ".srt";
     const path =
-      job.output_files.find((f) => f.toLowerCase().endsWith(ext)) ??
-      job.output_files[0];
+      doneItem.output_files.find((f) => f.toLowerCase().endsWith(ext)) ??
+      doneItem.output_files[0];
     cmd
       .readSubtitleFile(path)
       .then(setPreviewText)
       .catch(() => setPreviewText(null));
-  }, [scene, format, job.output_files]);
+  }, [scene, format, doneItem]);
 
   // ── Active model label for sidebar ──
   const activeModelLabel = useMemo(() => {
@@ -466,41 +509,22 @@ export default function App() {
   // ── Page content ──
   let content: React.ReactNode = null;
   const isInbox = page === "inbox";
+  const activeJobs = jobs.filter(
+    (j) => j.state === "running" || j.state === "queued",
+  );
   if (isInbox && scene === "ready") {
     content = <InboxReady onStart={startJob} />;
   } else if (isInbox && scene === "processing") {
     content = (
       <InboxProcessing
-        job={job}
+        jobs={activeJobs}
         onCancel={cancelJob}
+        onStartAnother={startJob}
         modelLabel={prefs.active_model_id}
         langLabel={prefs.language_hints[0] ?? "auto"}
-        queue={[]}
       />
     );
-  } else if (isInbox && scene === "done") {
-    const doneItem =
-      history[0] ??
-      ({
-        id: job.id,
-        job_id: job.id,
-        source_kind: job.source.kind,
-        source_value:
-          job.source.kind === "url" ? job.source.url : job.source.path,
-        provider: job.provider,
-        title: job.title,
-        duration_sec: job.duration_sec,
-        model_id: prefs.active_model_id,
-        language: prefs.language_hints[0] ?? null,
-        output_dir: prefs.save_location,
-        output_files: job.output_files,
-        word_count: job.stats?.word_count ?? null,
-        segment_count: job.stats?.segment_count ?? null,
-        avg_confidence: job.stats?.avg_confidence ?? null,
-        started_at: job.started_at,
-        finished_at: job.finished_at ?? Date.now(),
-        run_time_sec: job.stats?.run_time_sec ?? null,
-      } as const);
+  } else if (isInbox && scene === "done" && doneItem) {
     content = (
       <InboxDone
         item={doneItem}
@@ -514,7 +538,15 @@ export default function App() {
       />
     );
   } else if (page === "history") {
-    content = <HistoryView />;
+    content = (
+      <HistoryView
+        onOpen={(jobId) => {
+          selectJob(jobId);
+          setPage("inbox");
+          setScene("done");
+        }}
+      />
+    );
   } else if (page === "models") {
     content = (
       <ModelsView
