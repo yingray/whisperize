@@ -1,0 +1,95 @@
+# Whisperize release pipeline
+#
+# Triggers on a semver tag push (`v1.2.3`) or manual workflow_dispatch.
+# Builds a universal macOS binary (Apple Silicon + Intel), packages
+# `.app` and `.dmg`, and attaches them to a draft GitHub Release.
+#
+# Code signing is not configured. To enable later, add these repo
+# secrets and uncomment the matching env vars under tauri-action:
+#   APPLE_CERTIFICATE              base64 of the .p12
+#   APPLE_CERTIFICATE_PASSWORD     password for the .p12
+#   APPLE_SIGNING_IDENTITY         "Developer ID Application: NAME (TEAMID)"
+#   APPLE_ID                       Apple ID email
+#   APPLE_PASSWORD                 app-specific password
+#   APPLE_TEAM_ID                  10-char team id
+# Until then, users have to run:
+#   xattr -d com.apple.quarantine /Applications/Whisperize.app
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build macOS universal .dmg
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Whisperize v__VERSION__'
+          releaseBody: |
+            On-device audio & video → subtitles for macOS.
+
+            **Install:** download the `.dmg`, drag *Whisperize* into
+            *Applications*.
+
+            **First launch** — the build is currently unsigned, so
+            macOS Gatekeeper will block it. Remove the quarantine flag:
+
+            ```
+            xattr -d com.apple.quarantine /Applications/Whisperize.app
+            ```
+
+            Universal binary — runs on both Apple Silicon and Intel.
+          releaseDraft: true
+          prerelease: false
+          args: --target universal-apple-darwin
