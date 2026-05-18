@@ -2,6 +2,8 @@
 
 Audio & video to subtitles — a native macOS app built with Tauri v2.
 
+<img width="1294" height="837" alt="image" src="https://github.com/user-attachments/assets/7e6ac9e4-a895-4841-be2c-635fcb98826c" />
+
 Drop a file or paste a YouTube / Google Meet / Facebook link. Whisperize
 extracts audio with **ffmpeg**, downloads remote sources with **yt-dlp**,
 and transcribes on-device with **whisper.cpp** (Apple Silicon Metal
